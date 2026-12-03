@@ -14,6 +14,7 @@ import unittest
 from branchhaul.desk import HaulDesk
 from branchhaul.fixtures import follow_changes, load_scenario, load_settings, stage_initial
 from branchhaul.server import ROOT_ROUTE, Service
+from branchhaul.storage import Problem
 
 
 @contextmanager
@@ -87,6 +88,67 @@ class TestBusinessEntry(unittest.TestCase):
         self.assertTrue(all(status == 200 for status, _ in replies))
         with self.desk.ledger.transaction() as tx:
             self.assertEqual(tx.sql.execute('SELECT COUNT(*) FROM receipts').fetchone()[0],1)
+
+    def test_booking_round_trip_over_http(self):
+        with running(self.desk) as site:
+            status, ordinary = ask(site, ROOT_ROUTE, self.sample['query'])
+            self.assertEqual(status, 200)
+            window = {'opens': self.now, 'closes': self.now + 200}
+            body = {'request_id': ordinary['request_id'], 'booking_id': 'http-place','resolution': 'capacity',
+                    'items': [{'identifier': ordinary['haul_slots'][0]['identifier'],
+                               'kilograms': 2, **window}]}
+            status, confirmed = ask(site, ROOT_ROUTE + '/booking', body)
+            self.assertEqual(status, 200)
+            self.assertEqual(confirmed['status'], 'confirmed')
+            self.assertEqual(confirmed['retained_kg'], 2)
+            self.assertEqual(confirmed['items'][0]['remaining_kg'], ordinary['haul_slots'][0]['capacity'] - 2)
+            status, again = ask(site, ROOT_ROUTE + '/booking', body)
+            self.assertEqual(status, 200)
+            self.assertTrue(again['duplicate'])
+            status, readback = ask(site, ROOT_ROUTE + '/booking?booking_id=http-place')
+            self.assertEqual(status, 200)
+            self.assertEqual(readback['retained_kg'], 2)
+            self.assertEqual(ask(site, ROOT_ROUTE + '/booking')[0], 400)
+            with self.assertRaises(Problem) as foreign:
+                self.desk.booking_readback('other-reader', 'http-place')
+            self.assertEqual(foreign.exception.code, 'booking_missing')
+
+    def test_booking_cli_confirm_and_readback(self):
+        root = Path(__file__).resolve().parents[1]
+        env = os.environ | {'PYTHONPATH': str(root/'src')}
+        db = str(self.desk.ledger.path)
+        with TemporaryDirectory() as folder:
+            query = Path(folder)/'query.json'
+            query.write_text(json.dumps(self.sample['query']))
+            receipt = json.loads(subprocess.run([sys.executable,'-m','branchhaul','--db',db,'haul','--input',str(query)],
+                                               capture_output=True, text=True, env=env, check=True).stdout)
+            body = Path(folder)/'booking.json'
+            body.write_text(json.dumps({'request_id': receipt['request_id'], 'booking_id': 'cli-place',
+                                        'items': [{'identifier': receipt['haul_slots'][0]['identifier'],
+                                                   'kilograms': 2, 'opens': self.now, 'closes': self.now + 200}]}))
+            confirmed = json.loads(subprocess.run([sys.executable,'-m','branchhaul','--db',db,'booking','--input',str(body)],
+                                                  capture_output=True, text=True, env=env, check=True).stdout)
+            self.assertEqual(confirmed['retained_kg'], 2)
+        readback = json.loads(subprocess.run([sys.executable,'-m','branchhaul','--db',db,'booking','cli-place',
+                                              '--at',str(self.now)], capture_output=True, text=True, env=env, check=True).stdout)
+        self.assertEqual(readback['status'], 'confirmed')
+
+    def test_simultaneous_booking_retries_add_a_single_place(self):
+        with running(self.desk) as site:
+            status, ordinary = ask(site, ROOT_ROUTE, self.sample['query'])
+            self.assertEqual(status, 200)
+            body = {'request_id': ordinary['request_id'],
+                    'items': [{'identifier': ordinary['haul_slots'][0]['identifier'], 'kilograms': 3,
+                               'opens': self.now, 'closes': self.now + 200}]}
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                replies = list(pool.map(lambda work: ask(site, ROOT_ROUTE + '/booking', body), range(3)))
+        self.assertTrue(all(status == 200 for status, _ in replies))
+        self.assertEqual([reply['booking_id'] for _, reply in replies], [replies[0][1]['booking_id']] * 3)
+        self.assertEqual([reply['retained_kg'] for _, reply in replies], [3] * 3)
+        self.assertEqual(sum(reply['duplicate'] for _, reply in replies), 2)
+        with self.desk.ledger.transaction() as tx:
+            self.assertEqual(tx.sql.execute('SELECT COUNT(*) FROM bookings').fetchone()[0], 1)
+            self.assertEqual(tx.sql.execute('SELECT COUNT(*) FROM booking_items').fetchone()[0], 1)
 
     def test_rollback_must_not_resurrect_suspended_result(self):
         # TRAP-35

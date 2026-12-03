@@ -37,6 +37,11 @@ def parser():
     feedback = commands.add_parser('feedback', help='record an action about a presented result')
     feedback.add_argument('input', type=Path)
     feedback.add_argument('--actor', default='reader')
+    booking = commands.add_parser('booking', help='confirm occupied kilograms on presented vehicles')
+    booking.add_argument('booking_id', nargs='?', help='read back a confirmed booking instead of creating one')
+    booking.add_argument('--input', type=Path, help='booking JSON file containing request_id, resolution and items')
+    booking.add_argument('--at', type=int, help='read back the booking against this UTC Unix second')
+    booking.add_argument('--actor', default='reader')
     upload = commands.add_parser('load', help='apply a versioned operational document')
     upload.add_argument('operation', choices=('stage', 'publish', 'restore', 'lexicon', 'restrictions', 'observations'))
     upload.add_argument('input', type=Path)
@@ -81,6 +86,10 @@ def command(args):
         return board.editions()
     if selected == 'receipt':
         return board.receipt(args.actor,args.request_id)
+    if selected == 'booking':
+        if args.booking_id:
+            return board.booking_readback(args.actor,args.booking_id,args.at)
+        return board.booking(args.actor,args.input and document(args.input))
     if selected in ('load','feedback') or getattr(args,'input',None):
         raw = document(args.input)
         if selected == 'load':

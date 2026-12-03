@@ -11,6 +11,7 @@ from .truck_payload.service import TruckPayloadObservations, freshness, selectio
 from .collection_assignment.service import CollectionAssignmentDeskDecision
 from .dispatch_note.contracts import DispatchNoteBinding
 from .dispatch_note.service import DispatchNoteReceipts
+from .pickup_booking.service import PickupBookingDesk
 
 
 
@@ -26,6 +27,7 @@ class HaulDesk:
         self.features = TruckPayloadObservations(settings)
         self.decider = CollectionAssignmentDeskDecision(settings)
         self.receipts = DispatchNoteReceipts(settings)
+        self.bookings = PickupBookingDesk(settings)
         self.experiments = None
         self.commands = {'stage': self.catalog.stage, 'publish': self.catalog.publish, 'restore': self.catalog.restore,
                          'lexicon': self.rewrite.update, 'restrictions': self.policies.update,
@@ -135,6 +137,28 @@ class HaulDesk:
             now = self.clock()
             load_result = self.receipts.retrieve(haul_roster_transaction, loader, key(request_id, 'request_id'), self._live(haul_roster_transaction, now))
             return self.receipts.recheck(haul_roster_transaction, load_result, loader, now, self.catalog, self.policies)
+
+    def booking(self, loader, dispatch_manifest_form):
+        loader = key(loader, 'actor')
+        with self.ledger.transaction(writing=True) as haul_roster_transaction:
+            now = self.clock()
+            raw = as_object(dispatch_manifest_form, 'booking')
+            reference = key(raw.get('request_id'), 'request_id')
+            answer = self.receipts.retrieve(haul_roster_transaction, loader, reference, self._live(haul_roster_transaction, now))
+            answer = self.receipts.recheck(haul_roster_transaction, answer, loader, now, self.catalog, self.policies)
+            _, entries = self.catalog.at(haul_roster_transaction, now)
+            return self.bookings.confirm(haul_roster_transaction, loader, raw, answer, now, entries,
+                                         lambda actor, entry: bool(self.policies.covers(
+                                             haul_roster_transaction, actor, (entry,), now)))
+
+    def booking_readback(self, loader, booking_id, at=None):
+        loader = key(loader, 'actor')
+        with self.ledger.transaction() as haul_roster_transaction:
+            now = self.clock() if at is None else at
+            _, entries = self.catalog.at(haul_roster_transaction, now)
+            return self.bookings.readback(haul_roster_transaction, loader, booking_id, now, entries,
+                                          lambda actor, entry: bool(self.policies.covers(
+                                              haul_roster_transaction, actor, (entry,), now)))
 
     def feedback(self, loader, dispatch_manifest_form):
         with self.ledger.transaction(writing=True) as haul_roster_transaction:

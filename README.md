@@ -21,6 +21,8 @@ pytest -q
 ```sh
 python3 -m branchhaul seed
 python3 -m branchhaul haul '树枝上门' --request-id local-example
+python3 -m branchhaul booking --input booking.json
+python3 -m branchhaul booking <booking_id>
 python3 -m branchhaul versions
 python3 -m branchhaul serve --seed
 ```
@@ -38,4 +40,4 @@ docker compose exec app python3 -m unittest
 docker compose down
 ```
 
-使用 `POST /api/haul` 提交查询，`GET /api/haul/receipt?request_id=…` 回读判断，`POST /api/haul/feedback` 记反馈。变更接口需要 `SEARCH_OPERATOR_KEY`。通过 `SEARCH_READER_KEYS` 配置可读取授权条目的身份。两项均由环境注入。查询与管理的字段字典见 [接口与运行数据](docs/SPEC.md)。
+使用 `POST /api/haul` 提交查询，`GET /api/haul/receipt?request_id=…` 回读判断，`POST /api/haul/feedback` 记反馈。调度员选定车次与装车时段后，用 `POST /api/haul/booking` 按公斤确认占车，`GET /api/haul/booking?booking_id=…` 回读已占量与车辆余量。变更接口需要 `SEARCH_OPERATOR_KEY`。通过 `SEARCH_READER_KEYS` 配置可读取授权条目的身份。两项均由环境注入。查询与管理的字段字典见 [接口与运行数据](docs/SPEC.md)。

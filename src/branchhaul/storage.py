@@ -84,6 +84,20 @@ CREATE TABLE IF NOT EXISTS actions (
     PRIMARY KEY(principal, action_id)
 );
 CREATE INDEX IF NOT EXISTS actions_item ON actions(item_id, kind, happened);
+CREATE TABLE IF NOT EXISTS bookings (
+    ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+    principal TEXT NOT NULL, booking_id TEXT NOT NULL, request_id TEXT NOT NULL,
+    subject TEXT NOT NULL, resolution TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+    signature TEXT NOT NULL,
+    UNIQUE(principal, booking_id)
+);
+CREATE INDEX IF NOT EXISTS bookings_order ON bookings(ordinal);
+CREATE TABLE IF NOT EXISTS booking_items (
+    ordinal INTEGER NOT NULL, position INTEGER NOT NULL, identifier TEXT NOT NULL,
+    opens INTEGER NOT NULL, closes INTEGER NOT NULL, kilograms INTEGER NOT NULL,
+    capacity_kg INTEGER NOT NULL, roster_signature TEXT NOT NULL,
+    PRIMARY KEY(ordinal, position)
+);
 '''
 
 
@@ -188,3 +202,46 @@ class HaulJournal:
     def save_action(self, loader_principal, action_id, request_id, item_id, kind, happened, extra):
         sql = 'INSERT INTO actions(principal,action_id,request_id,item_id,kind,happened,extra) VALUES(?,?,?,?,?,?,json(?))'
         self.sql.execute(sql,(loader_principal,action_id,request_id,item_id,kind,happened,encoded(extra)))
+
+    def booking(self, loader_principal, booking_id):
+        collection_terms = ('SELECT ordinal, principal, booking_id, request_id, subject, resolution, recorded_at, signature '
+                            'FROM bookings WHERE (principal, booking_id)=(?,?)')
+        haul_roster_row = self.sql.execute(collection_terms, (loader_principal, booking_id)).fetchone()
+        if haul_roster_row is None:
+            return None
+        lines = [dict(item) for item in self.sql.execute(
+            'SELECT identifier, opens, closes, kilograms, capacity_kg, roster_signature FROM booking_items '
+            'WHERE ordinal=? ORDER BY position', (haul_roster_row['ordinal'],))]
+        return dict(haul_roster_row) | {'items': lines}
+
+    def booking_ledger(self, principal=None):
+        if principal is None:
+            rows = self.sql.execute(
+                'SELECT ordinal, principal, booking_id, request_id, subject, resolution, recorded_at, signature '
+                'FROM bookings ORDER BY ordinal').fetchall()
+        else:
+            rows = self.sql.execute(
+                'SELECT ordinal, principal, booking_id, request_id, subject, resolution, recorded_at, signature '
+                'FROM bookings WHERE principal=? ORDER BY ordinal', (principal,)).fetchall()
+        with_lines = []
+        for item in rows:
+            with_lines.append(dict(item) | {'items': self.booking_lines(item['ordinal'])})
+        return with_lines
+
+    def booking_lines(self, ordinal):
+        return [dict(item) for item in self.sql.execute(
+            'SELECT identifier, opens, closes, kilograms, capacity_kg, roster_signature FROM booking_items '
+            'WHERE ordinal=? ORDER BY position', (ordinal,))]
+
+    def save_booking(self, loader_principal, booking_id, request_id, subject, resolution, recorded_at, signature, items):
+        written = self.sql.execute(
+            'INSERT INTO bookings(principal,booking_id,request_id,subject,resolution,recorded_at,signature) '
+            'VALUES(?,?,?,?,?,?,?) RETURNING ordinal',
+            (loader_principal, booking_id, request_id, subject, resolution, recorded_at, signature)).fetchone()
+        ordinal = written['ordinal']
+        self.sql.executemany(
+            'INSERT INTO booking_items(ordinal,position,identifier,opens,closes,kilograms,capacity_kg,roster_signature) '
+            'VALUES(?,?,?,?,?,?,?,?)',
+            [(ordinal, position, item['identifier'], item['opens'], item['closes'], item['kilograms'],
+              item['capacity_kg'], item['roster_signature']) for position, item in enumerate(items)])
+        return ordinal

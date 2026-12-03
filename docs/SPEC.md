@@ -21,3 +21,14 @@
 ## 签发与反馈
 
 `haul_slots` 是最终列表，`selection` 是给园林收运调度员的业务摘要。`rejected` 给出过滤原因汇总，未授权条目不参与候选统计。`binding` 记录目录、词典、限制和观测版本。上游换版后旧回执返回 `edition_changed`，客户端以新请求编号重新查询。反馈字段为 `request_id, action_id, kind, item_id, note`，同一 `action_id` 可安全重试。
+
+## 确认占车
+
+调度员从推荐车次中选定车次和装车时段后，按公斤确认占用。请求字段为 `request_id`、`booking_id`（可省略，由参数指纹生成）、`resolution`（`capacity` 或 `redispatch`，默认 `capacity`）和 `items`。每项含 `identifier`、`kilograms` 与 `opens`、`closes`；时段须落在该车次 `opens, closes` 公布的窗口内，按 `[opens, closes)` 判定。`POST /api/haul/booking` 写入并回读，`GET /api/haul/booking?booking_id=…`（可带 `at`）只回读。
+
+- 同一 `booking_id` 且参数相同的重试返回原占位并标记 `duplicate`，不新增记录；参数不同返回 `booking_conflict`。省略 `booking_id` 时按参数指纹生成，因此同样的并发重试也只留下一条占位。
+- 回读以当前名册和当前限制重放全部占位：`retained_kg` 为本次已占量，`remaining_kg` 为该车余量。余量按「重叠时段共享额定载重、不重叠时段各自可用整额」计算，绝不每单从整额另算。后确认的重叠占位只会吃到前序占位扣减后的余量，并回写使先前回读的余量同步减少。
+- 名册规则（来源、去向、类别、装载窗口、枝条上限、装斗方式、合作方等）变化后，受影响的旧占位失效并释放（`reason=roster_changed`）。停运只收回该车占位（`vehicle_suspended`）；同一预约其他车仍有效，整体状态为 `partially_confirmed`；整单失车为 `withdrawn`。已生效车次的关闭窗口不再为新的确认接受。
+- 额载缩小使已确认量超过现余载时，由预约声明的 `resolution` 裁定：`capacity` 按现余载保留可用部分（`reason=capacity_shrunk`），`redispatch` 整单退回后按现时余载重新安排（`reason=redispatch_required`）。
+
+回读的整单与每行均列出 `requested_kg`、`retained_kg`（保留量）、`gap_kg`（缺口）、`released_kg`（已释放量）、`remaining_kg`（车辆余量）和 `capacity_kg`（现额载）。状态取值 `confirmed`、`partially_confirmed`、`needs_redispatch`、`invalidated`、`suspended`、`withdrawn`、`released`。

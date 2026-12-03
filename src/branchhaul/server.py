@@ -41,7 +41,8 @@ class Service(ThreadingHTTPServer):
 
     def routes(self):
         base = ['GET /healthz', 'GET /routes', f'POST {ROOT_ROUTE}', f'GET {ROOT_ROUTE}/receipt?request_id=…',
-                f'POST {ROOT_ROUTE}/feedback', 'GET /api/admin/editions']
+                f'POST {ROOT_ROUTE}/feedback', f'POST {ROOT_ROUTE}/booking',
+                f'GET {ROOT_ROUTE}/booking?booking_id=…', 'GET /api/admin/editions']
         return base + [f'POST /api/admin/{name}' for name in self.desk.commands]
 
 
@@ -105,10 +106,29 @@ class JSONHandler(BaseHTTPRequestHandler):
                 if len(references) != 1:
                     raise Problem('invalid_request_id','missing or repeated receipt identifier',400)
                 return workspace.receipt(origin,references[0])
-        elif path in (('api','haul'),('api','haul','feedback')):
+            if path == ('api','haul','booking'):
+                origin = dashboard.principal(authorization)
+                parameters = parse_qs(parts.query,keep_blank_values=True,max_num_fields=8)
+                references = parameters.get('booking_id', [])
+                if len(references) != 1:
+                    raise Problem('invalid_booking_id','missing or repeated booking identifier',400)
+                moments = parameters.get('at', [])
+                if moments and len(moments) != 1:
+                    raise Problem('invalid_at','at most one readback moment is accepted',400)
+                at = None
+                if moments:
+                    if not moments[0].isdigit():
+                        raise Problem('invalid_at','readback moment must be a UTC Unix second')
+                    at = int(moments[0])
+                return workspace.booking_readback(origin, references[0], at)
+        elif path in (('api','haul'),('api','haul','feedback'),('api','haul','booking')):
             origin = dashboard.principal(authorization)
             issued = self.payload()
-            return workspace.feedback(origin,issued) if path[-1]=='feedback' else workspace.search(issued,origin)
+            if path[-1]=='feedback':
+                return workspace.feedback(origin,issued)
+            if path[-1]=='booking':
+                return workspace.booking(origin,issued)
+            return workspace.search(issued,origin)
         raise Problem('route_missing','route not registered',404)
 
 

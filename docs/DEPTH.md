@@ -13,6 +13,7 @@
 | M5 特征兼容 | 按采样和到达双时点读取余载千克，并提供明确的目录兜底。 | observations | `src/branchhaul/truck_payload/contracts.py` `src/branchhaul/truck_payload/history.py` `src/branchhaul/truck_payload/service.py` | `tests/test_truck_payload.py` |
 | M6 业务裁决 | 按照目录、匹配证据和实测信号编排符合装车规则的绿废清运车次。 | haul | `src/branchhaul/collection_assignment/contracts.py` `src/branchhaul/collection_assignment/selection.py` `src/branchhaul/collection_assignment/service.py` | `tests/test_collection_assignment.py` |
 | M7 签发和回读 | 生成符合装车规则的绿废清运车次的可追溯摘要，根据实时生效版本校验反馈与回读。 | receipt、feedback | `src/branchhaul/dispatch_note/contracts.py` `src/branchhaul/dispatch_note/audit.py` `src/branchhaul/dispatch_note/service.py` | `tests/test_dispatch_note.py` |
+| M8 确认占车 | 调度员从推荐车次中选定车次与装车时段，按公斤确认占用并回读已占量与车辆余量。 | booking | `src/branchhaul/pickup_booking/contracts.py` `src/branchhaul/pickup_booking/ledger.py` `src/branchhaul/pickup_booking/service.py` | `tests/test_pickup_booking.py` |
 
 ## 边界与回归验证
 
@@ -28,5 +29,9 @@
 | TRAP-50 | 两个通道原始分数尺度不同 | 原始分值较大的路线盖过其他候选 | 按名次融合并用固定输入对账 | `src/branchhaul/haul_sources/matching.py` | `tests/test_haul_sources.py::TestRecall::test_reciprocal_rank_resists_raw_score_scale` |
 | TRAP-53 | 无关的长查询和当前请求混跑 | 跨请求状态影响当前分数 | 每个查询用自己的词集合与上下文 | `src/branchhaul/haul_sources/service.py` | `tests/test_haul_sources.py::TestRecall::test_prior_query_does_not_change_scores_for_current_request` |
 | TRAP-54 | 更新词典、目录或权限后继续使用旧回执 | 新版本仍返回旧候选或旧证据 | 为索引键和回执绑定上游版本 | `src/branchhaul/dispatch_note/audit.py` | `tests/test_dispatch_note.py::TestReceipt::test_stale_receipt_rejected_even_on_repeat` |
+| TRAP-58 | 重叠装车时段各按车辆整额确认 | 每单都从整额另算，超卖同一辆车 | 按「重叠共享额载、不重叠各自整额」计算余量 | `src/branchhaul/pickup_booking/ledger.py` | `tests/test_pickup_booking.py::TestConfirmation::test_overlapping_windows_deduct_from_the_shared_load` |
+| TRAP-59 | 同一预约并发重试重复占位 | 重试绕开去重多扣余载 | 以 `booking_id` 与参数指纹判重，重试只回读 | `src/branchhaul/pickup_booking/service.py` | `tests/test_pickup_booking.py::TestConfirmation::test_same_booking_retry_does_not_add_a_second_place` |
+| TRAP-60 | 名册或停运变化后继续使用旧占位 | 失效占位仍占用余载，或停运连带清空同单其他车 | 按名册签名与现限制逐行重放，只收回失效行 | `src/branchhaul/pickup_booking/ledger.py` | `tests/test_pickup_booking.py::TestInvalidation::test_roster_rule_change_releases_the_old_place` |
+| TRAP-61 | 额载缩小后整单静默失效或静默截断 | 不裁定保留或退回，回读缺保留量、缺口与已释放量 | 由 `resolution` 显式裁定并逐行列明数量 | `src/branchhaul/pickup_booking/ledger.py` | `tests/test_pickup_booking.py::TestShrunkenLoad::test_redispatch_resolution_returns_the_whole_order` |
 
 版本、金额和数量均以响应中的来源数据复核。单候选倒排分数与解析式对账，放大一路分数后名次融合结果须保持稳定。
